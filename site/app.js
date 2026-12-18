@@ -50,7 +50,7 @@
       "<span class=\"badge " + item.status + "\">" + STATUS_LABEL[item.status] + "</span></div>" +
       "<p class=\"summary\">" + highlight(item.summary, wanted) + "</p>" +
       "<div class=\"meta\"><code>" + esc(item.id) + "</code>" + (io ? "<span class=\"io\">" + io + "</span>" : "") +
-      "<span>" + esc(item.domainLabel) + "</span>" + (item.recipe ? "<span>recipe</span>" : "") + "</div>" +
+      (item.recipe ? "<span>recipe</span>" : "") + "</div>" +
       "<div class=\"detail\">" + detail(item) + "</div></li>";
   }
 

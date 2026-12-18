@@ -32,7 +32,7 @@ def load(path):
 # Human titles are generated from the id, so the site needs no hand maintenance.
 # A contract or research row can still set its own `title:` when a rule isn't good enough.
 DOMAIN_NOUN = {"image": "image", "video": "video", "audio": "audio", "vector": "SVG", "design": "design",
-               "font": "font", "3d": "3D model", "animation": "animation", "material": "texture",
+               "font": "font", "3d": "model", "animation": "animation", "material": "texture",
                "document": "document", "media": "file", "color": "colour"}
 GROUP_NOUN = {"pdf": "PDF", "subtitle": "subtitles", "pointcloud": "point cloud", "mesh": "mesh", "svg": "SVG",
               "path": "paths", "sprite": "sprite sheet", "lottie": "Lottie", "uv": "UVs", "rig": "rig",
@@ -48,11 +48,18 @@ QUIET = {"geometry", "adjust", "filter", "edit", "format", "analyze", "timeline"
          "animate", "optimize", "validate", "subset", "instance", "merge", "sign", "ocr", "simplify", "repair"}
 NOUNS = {"properties", "histogram", "palette", "depth", "normals", "pose", "tags", "caption", "embed", "notes",
          "loudness", "tempo", "key", "pitch", "beats", "onsets", "waveform", "spectrogram", "fingerprint", "info",
-         "checksum", "sharpness", "perceptual-hash", "file-type", "face-landmarks", "face-embed", "scenes"}
+         "checksum", "sharpness", "perceptual-hash", "file-type", "face-landmarks", "face-embed", "scenes", "thumbnail"}
 VERB_GROUPS = {"transcribe", "generate", "separate", "synthesize", "render", "extract", "convert", "subset",
                "segment", "compress", "sign", "validate", "optimize", "detect", "analyze"}
 THINGS = {"speech", "text", "characters", "music", "stems", "subtitles", "raster", "notes", "sound-effects", "voice",
           "tables", "images", "pages", "structure", "markdown", "glyphs", "vocals", "drums", "pdf", "png", "frames"}
+VERBS = {"add", "align", "apply", "bake", "blur", "burn", "change", "check", "clean", "compress", "concat", "convert",
+         "crop", "cut", "decimate", "denoise", "detect", "develop", "downsample", "edit", "encrypt", "extract", "fill",
+         "fix", "flip", "generate", "inspect", "instance", "measure", "merge", "mix", "normalize", "optimize", "pack",
+         "pad", "remesh", "remove", "render", "repair", "replace", "resize", "retarget", "reverse", "rotate", "scale",
+         "separate", "sharpen", "simplify", "slice", "split", "stabilize", "strip", "subset", "sync", "trace",
+         "transform", "trim", "unpack", "unwrap", "upscale", "validate", "watermark"}
+GENERATED = {"3d": "3D model"}                               # what generation makes: "3D model from image"
 WORDS = {"3d": "3D", "2d": "2D", "svg": "SVG", "pdf": "PDF", "pdfa": "PDF/A", "ocr": "OCR", "lut": "LUT",
          "icc": "ICC", "gif": "GIF", "hdr": "HDR", "c2pa": "C2PA", "woff2": "WOFF2", "gltf": "glTF", "usd": "USD",
          "uv": "UV", "ai": "AI", "docx": "DOCX", "pptx": "PPTX", "xlsx": "XLSX", "html": "HTML", "epub": "EPUB",
@@ -72,13 +79,14 @@ def title_for(domain, group, operation, recipe=False):
     if recipe and not operation.startswith(("from-", "to-")):
         text = op                                              # recipes are named things: "Retro avatar"
     elif operation.startswith("from-"):
-        text = [GROUP_NOUN.get(group, noun) if group != "generate" else DOMAIN_NOUN.get(domain, domain), "from"] + op[1:]
+        made = GENERATED.get(domain, DOMAIN_NOUN.get(domain, domain))
+        text = [GROUP_NOUN.get(group, noun) if group != "generate" else made, "from"] + op[1:]
     elif operation.startswith("to-"):
         text = [noun, "to"] + op[1:]
     elif "to" in op[1:-1]:                                     # pdf-to-docx → "PDF to DOCX"
         text = op
-    elif group in VERB_GROUPS and operation in THINGS:         # audio.transcribe.speech → "Transcribe speech"
-        text = [group] + op
+    elif group in VERB_GROUPS and (operation in THINGS or op[0].lower() not in VERBS) and operation not in NOUNS:
+        text = [group] + op                                    # "Transcribe speech", "Render thumbnail"
     elif operation in NOUNS:                                   # image.analyze.depth → "Image depth"
         text = [DOMAIN_NOUN.get(domain, domain)] + op
     else:                                                      # verb first, then what it acts on
