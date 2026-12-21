@@ -1,0 +1,178 @@
+"""Tests for the MCP interface: protocol behaviour, the five tools, and a real stdio session.
+
+    .venv/bin/python -m unittest discover -s tests -v
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "assembly"))
+from compose import compose  # noqa: E402
+
+ASSEMBLY = os.path.join(ROOT, "assembly", "mcp.yaml")
+FIXTURE = os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png")
+
+
+def request(ident, method, params=None):
+    return {"jsonrpc": "2.0", "id": ident, "method": method, **({"params": params} if params is not None else {})}
+
+
+class Protocol(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mcp = compose(ASSEMBLY)["interface"]
+
+    def test_handshake_negotiates_version_and_declares_tools(self):
+        reply = self.mcp.handle(request(1, "initialize", {"protocolVersion": "2025-03-26"}))["result"]
+        self.assertEqual(reply["protocolVersion"], "2025-03-26")
+        self.assertIn("tools", reply["capabilities"])
+        newer = self.mcp.handle(request(2, "initialize", {"protocolVersion": "2099-01-01"}))["result"]
+        self.assertEqual(newer["protocolVersion"], "2025-06-18")
+
+    def test_notifications_get_no_reply(self):
+        self.assertIsNone(self.mcp.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+
+    def test_exactly_the_five_verbs_are_tools(self):
+        tools = self.mcp.handle(request(1, "tools/list"))["result"]["tools"]
+        self.assertEqual([t["name"] for t in tools], ["search", "describe", "plan", "run", "inspect"])
+        for tool in tools:
+            self.assertEqual(tool["inputSchema"]["type"], "object")
+
+    def test_bad_json_and_unknown_method(self):
+        self.assertEqual(self.mcp.handle_line("{nope")["error"]["code"], -32700)
+        self.assertEqual(self.mcp.handle(request(3, "no/such"))["error"]["code"], -32601)
+        self.assertEqual(self.mcp.handle([1, 2])["error"]["code"], -32600)
+
+    def test_unknown_tool_is_a_protocol_error(self):
+        reply = self.mcp.handle(request(4, "tools/call", {"name": "paint", "arguments": {}}))
+        self.assertEqual(reply["error"]["code"], -32602)
+
+
+class Tools(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mcp = compose(ASSEMBLY)["interface"]
+        cls.work = tempfile.mkdtemp()
+        cls.mcp.workspace = os.path.realpath(cls.work)
+        shutil.copy(FIXTURE, os.path.join(cls.work, "photo.png"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.work)
+
+    def call(self, name, **arguments):
+        reply = self.mcp.handle(request(1, "tools/call", {"name": name, "arguments": arguments}))["result"]
+        return reply["structuredContent"], reply["isError"]
+
+    def test_search_by_words_and_by_type(self):
+        data, error = self.call("search", query="blur")
+        self.assertFalse(error)
+        self.assertIn("image.filter.blur", [b["id"] for b in data["blocks"]])
+        data, _ = self.call("search", out_type="Vector")
+        self.assertTrue(data["blocks"])
+        self.assertTrue(all(b["output"] == "Vector" for b in data["blocks"]))
+
+    def test_describe_shows_settings_and_hides_tools_by_default(self):
+        data, error = self.call("describe", block="image.filter.blur")
+        self.assertFalse(error)
+        self.assertIn("radius", data["settings"])
+        self.assertNotIn("implemented_by", data)
+        explained, _ = self.call("describe", block="image.filter.blur", explain=True)
+        self.assertTrue(explained["implemented_by"])
+
+    def test_unknown_block_teaches_the_fix(self):
+        data, error = self.call("describe", block="image.filter.blurr")
+        self.assertTrue(error)
+        self.assertEqual(data["code"], "block.unknown")
+        self.assertIn("image.filter.blur", data["fix"])
+
+    def test_plan_executes_nothing(self):
+        data, error = self.call("plan", target="image.adjust.invert", files=["photo.png"])
+        self.assertFalse(error)
+        self.assertEqual(data["steps"][0]["block_id"], "image.adjust.invert")
+        self.assertNotIn("tool", data["steps"][0])
+        self.assertFalse(os.path.exists(os.path.join(self.work, "cw-out")))
+
+    def test_run_writes_inside_the_workspace_and_reports_steps(self):
+        data, error = self.call("run", target="image.adjust.invert", files=["photo.png"])
+        self.assertFalse(error, data)
+        output = data["results"][0]["output"]
+        self.assertTrue(os.path.isfile(output))
+        self.assertTrue(output.startswith(os.path.realpath(self.work)))
+        self.assertEqual(data["results"][0]["steps"][0]["block_id"], "image.adjust.invert")
+
+    def test_run_a_recipe_file(self):
+        recipe = os.path.join(ROOT, "recipes", "image", "social", "retro-avatar.yaml")
+        data, error = self.call("run", target=recipe, files=["photo.png"], output_dir="avatars")
+        self.assertFalse(error, data)
+        self.assertGreater(len(data["results"][0]["steps"]), 1)
+
+    def test_same_named_inputs_do_not_overwrite_each_other(self):
+        os.makedirs(os.path.join(self.work, "other"), exist_ok=True)
+        shutil.copy(FIXTURE, os.path.join(self.work, "other", "photo.png"))
+        data, error = self.call("run", target="image.adjust.grayscale", files=["photo.png", "other/photo.png"])
+        self.assertFalse(error, data)
+        self.assertEqual(len({r["output"] for r in data["results"]}), 2)
+
+    def test_output_cannot_escape_the_workspace(self):
+        data, error = self.call("run", target="image.adjust.invert", files=["photo.png"], output_dir="../elsewhere")
+        self.assertTrue(error)
+        self.assertEqual(data["code"], "output.outside-workspace")
+
+    def test_pipeline_errors_pass_through_as_error_1(self):
+        data, error = self.call("run", target="image.filter.blur", files=["photo.png"], settings={"radius": 9999})
+        self.assertTrue(error)
+        self.assertEqual(data["code"], "setting.invalid")
+        self.assertTrue(data["fix"])
+
+    def test_missing_file_and_bad_arguments(self):
+        data, error = self.call("plan", target="image.adjust.invert", files=["nope.png"])
+        self.assertEqual((error, data["code"]), (True, "input.not-found"))
+        data, error = self.call("plan", target="image.adjust.invert")
+        self.assertEqual((error, data["code"]), (True, "argument.missing"))
+        data, error = self.call("plan", target="image.adjust.invert", files="photo.png")
+        self.assertEqual((error, data["code"]), (True, "argument.invalid"))
+        data, error = self.call("search", colour="red")
+        self.assertEqual((error, data["code"]), (True, "argument.unknown"))
+
+    def test_inspect_reads_properties(self):
+        data, error = self.call("inspect", file="photo.png")
+        self.assertFalse(error, data)
+        self.assertEqual(data["type"], "Image")
+        self.assertTrue(data["properties"])
+
+
+class RealStdio(unittest.TestCase):
+    """A scripted client talks to the server the way Claude Desktop or Cursor would."""
+
+    def test_session_over_stdio_keeps_stdout_clean(self):
+        work = tempfile.mkdtemp()
+        try:
+            shutil.copy(FIXTURE, os.path.join(work, "photo.png"))
+            script = [
+                request(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                          "clientInfo": {"name": "test", "version": "0"}}),
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                request(2, "tools/list"),
+                request(3, "tools/call", {"name": "run", "arguments": {"target": "image.adjust.invert", "files": ["photo.png"]}}),
+            ]
+            env = {**os.environ, "CW_ASSEMBLY": ASSEMBLY, "CW_WORKSPACE": work}
+            done = subprocess.run([sys.executable, os.path.join(ROOT, "assembly", "compose.py")], env=env, cwd=work,
+                                  input="\n".join(json.dumps(m) for m in script) + "\n",
+                                  capture_output=True, text=True, timeout=300)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            replies = [json.loads(line) for line in done.stdout.splitlines()]      # every line must be valid JSON
+            self.assertEqual([r["id"] for r in replies], [1, 2, 3])
+            self.assertFalse(replies[2]["result"]["isError"], replies[2])
+            self.assertTrue(os.path.isfile(replies[2]["result"]["structuredContent"]["results"][0]["output"]))
+        finally:
+            shutil.rmtree(work)
+
+
+if __name__ == "__main__":
+    unittest.main()

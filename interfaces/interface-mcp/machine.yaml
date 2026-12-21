@@ -1,0 +1,11 @@
+machine: interface-mcp
+kind: interface
+implements: interface@1
+summary: MCP server for AI agents - the same five verbs as `cw`, as tools (search, describe, plan, run, inspect).
+entry: src/machine.py
+requires: [pipeline@1, registry@1, runtime@1]
+requirements: []
+version: 0.1.0
+status: experimental
+license: Apache-2.0
+maintainers: []

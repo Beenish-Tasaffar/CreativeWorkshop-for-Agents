@@ -1,0 +1,5 @@
+#!/bin/sh
+# cw-mcp: CreativeWorkshop as an MCP server (stdio) for AI agents.
+# Point your MCP client at this file. Files are written under $CW_WORKSPACE (default: the current folder).
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CW_ASSEMBLY="$ROOT/assembly/mcp.yaml" exec "$ROOT/bin/cw" "$@"

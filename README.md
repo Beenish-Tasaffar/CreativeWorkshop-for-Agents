@@ -148,9 +148,15 @@ The numbers above and the website update themselves from this repository on ever
 CreativeWorkshop is built so an agent never needs to know a single tool by name.
 
 - **Today:** an agent writes a recipe or calls `cw` directly. Every error says what went wrong, where, and how to fix it.
-- **Next:** an MCP server with the same five verbs as tools (`search`, `describe`, `plan`, `run`, `inspect`), so any MCP client can use the whole box.
+- **Today, over MCP:** `bin/cw-mcp` is an MCP server with the same five verbs as tools (`search`, `describe`, `plan`, `run`, `inspect`), so any MCP client can use the whole box. Results stay inside a workspace folder you choose.
 
-Read the full design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+```json
+{ "mcpServers": { "creative-workshop": {
+    "command": "/path/to/CreativeWorkshop-for-Agents/bin/cw-mcp",
+    "env": { "CW_WORKSPACE": "/path/to/your/project" } } } }
+```
+
+More in [interfaces/interface-mcp](interfaces/interface-mcp/README.md). Read the full design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 

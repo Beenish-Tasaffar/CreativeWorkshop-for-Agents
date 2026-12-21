@@ -539,6 +539,11 @@ one at a time, using `inspect` to look at each result, or write a recipe and `ru
 Previews (contact sheets for video, spectrograms for audio, turntables for 3D, page thumbnails
 for documents) let multimodal agents check their own work.
 
+*Status:* implemented as `interfaces/interface-mcp` (stdio, no extra dependencies). An assembly
+selects it with one line, `interface: interface-mcp`, see `assembly/mcp.yaml`; `bin/cw-mcp`
+launches it. Previews are not built yet. Outputs are confined to a workspace folder
+(`CW_WORKSPACE`), and failures are returned as `error@1` with `isError: true`.
+
 **Canvas (later)**: an optional interface machine, a visual node editor that draws blocks like
 §2 and saves to the same YAML. Built on an existing open-source node-editor library.
 

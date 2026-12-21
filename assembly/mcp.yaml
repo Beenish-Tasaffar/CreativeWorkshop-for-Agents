@@ -1,0 +1,16 @@
+# assembly@1: the same system as default.yaml, with the MCP interface for AI agents.
+# Run it with: bin/cw-mcp   (or: CW_ASSEMBLY=assembly/mcp.yaml bin/cw)
+assembly: mcp
+paths:
+  spec_dir: spec
+  providers_dir: providers
+  recipes_dir: recipes
+  state_dir: .cw
+machines:
+  store:     store-cas-fs
+  registry:  registry-files
+  router:    router-simple
+  runtime:   runtime-venv
+  executor:  executor-local
+  pipeline:  pipeline-chain
+  interface: interface-mcp
