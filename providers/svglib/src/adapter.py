@@ -5,15 +5,57 @@ import os
 import sys
 
 from reportlab.graphics import renderPDF
-from svglib.svglib import svg2rlg
+from reportlab.graphics.shapes import Group, getPointsBounds, getRectsBounds
+from reportlab.graphics.transform import transformPoints
+from svglib.svglib import SvgRenderer, load_svg_file
 
 PROVIDER = "svglib"
 
 
+def _ink_bounds(shape):
+    """ReportLab's geometric bounds omit strokes, leaving a horizontal line with no height."""
+    if isinstance(shape, Group):
+        bounds = getRectsBounds([_ink_bounds(child) for child in shape.contents])
+        if bounds is None:
+            return None
+        x0, y0, x1, y1 = bounds
+        corners = [(x0, y0), (x0, y1), (x1, y0), (x1, y1)]
+        return getPointsBounds(transformPoints(shape.transform, corners))
+    bounds = shape.getBounds()
+    if bounds and getattr(shape, "strokeColor", None):
+        # Lines can list their endpoints in either order.
+        x0, y0, x1, y1 = bounds
+        pad = shape.strokeWidth / 2
+        return min(x0, x1) - pad, min(y0, y1) - pad, max(x0, x1) + pad, max(y0, y1) + pad
+    return bounds
+
+
+def _size_to_content(drawing):
+    """Fit only the missing axes, keeping any space before the artwork."""
+    left, bottom, right, top = _ink_bounds(drawing) or (0, 0, 0, 0)
+    # PDF coordinates point up. With no height, svglib puts the SVG origin at y=0.
+    dx = 0 if drawing.width else -min(0, left)
+    dy = 0 if drawing.height else -bottom
+    width = drawing.width or right + dx
+    height = drawing.height or max(0, top) + dy
+    if width <= 0 or height <= 0:
+        raise ValueError("SVG has no size and no measurable artwork. Add width and height or a viewBox.")
+    drawing.translate(dx, dy)
+    drawing.width, drawing.height = width, height
+
+
 def convert_pdf(inp, s, out_dir):
-    drawing = svg2rlg(inp)
-    if drawing is None:
+    root = load_svg_file(inp)
+    if root is None:
         raise ValueError("could not parse SVG file")
+    if root.get("viewBox"):
+        # svglib has nothing to take a percentage of, so "100%" becomes 100px; let the viewBox set the size
+        for name in ("width", "height"):
+            if root.get(name, "").strip().endswith("%"):
+                del root.attrib[name]
+    drawing = SvgRenderer(inp).render(root)
+    if not (drawing.width and drawing.height):
+        _size_to_content(drawing)
     out = os.path.join(out_dir, "vector.pdf")
     renderPDF.drawToFile(drawing, out)
     return {"document": {"path": out, "format": "pdf",
