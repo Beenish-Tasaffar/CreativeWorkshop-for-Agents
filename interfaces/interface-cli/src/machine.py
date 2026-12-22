@@ -58,7 +58,9 @@ class CLI:
     # ------------------------------------------------------------ verbs
 
     def cmd_search(self, words, options):
-        found = self.registry.search(" ".join(words), options.get("in"), options.get("out"))
+        in_type = self._type(options.get("in"))
+        out_type = self._type(options.get("out"))
+        found = self.registry.search(" ".join(words), in_type, out_type)
         if not found:
             print(f"{self.c['d']}no blocks match{self.c['r']}")
             return 1
@@ -68,6 +70,16 @@ class CLI:
             print(f"  {self.c['b']}{b['id']:<{width}}{self.c['r']}  {self.c['m']}L{b['level']}{self.c['r']}  "
                   f"{self.c['cy']}{io:<16}{self.c['r']}  {self.c['d']}{b['summary']}{self.c['r']}")
         print(f"\n{self.c['d']}{len(found)} blocks · cw describe <block> for details{self.c['r']}")
+
+    def _type(self, name):
+        """A media type as the registry spells it; callers often type 'image' for Image."""
+        if not name or self.registry.media_type(name):
+            return name
+        known = {_primary(b[side]) for b in self.registry.blocks() for side in ("inputs", "outputs")}
+        for kind in known:
+            if kind.lower() == name.lower():
+                return kind
+        return name
 
     def cmd_describe(self, words, options):
         if len(words) != 1:

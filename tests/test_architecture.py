@@ -104,6 +104,20 @@ class Pyramid(unittest.TestCase):
                 self.assertEqual(self.s["interface"].main(["search", query]), 0)
                 self.assertIn(expected, out.getvalue().splitlines()[0])
 
+    def test_cli_search_accepts_case_insensitive_media_types(self):
+        for flag in ("--in", "--out"):
+            outputs = []
+            for spelling in ("Image", "image", "IMAGE"):
+                with self.subTest(flag=flag, spelling=spelling), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(self.s["interface"].main(["search", "blur", flag, spelling]), 0)
+                    outputs.append(out.getvalue())
+            self.assertEqual(outputs[1], outputs[0])
+            self.assertEqual(outputs[2], outputs[0])
+            self.assertIn("image.filter.blur", outputs[0])
+            with self.subTest(flag=flag, spelling="notatype"), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(self.s["interface"].main(["search", "blur", flag, "notatype"]), 1)
+                self.assertIn("no blocks match", out.getvalue())
+
     def test_cli_chain_examples_compile(self):
         for block in self.s["registry"].blocks():
             with self.subTest(block=block["id"]), contextlib.redirect_stdout(io.StringIO()) as out:
