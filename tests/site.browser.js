@@ -130,6 +130,42 @@ async function check() {
     assert.equal(await page.locator("details").count(), 1);
     await page.unroute("**/data/utilities.json");
 
+    const copyBtn = page.locator("details[open] .copy");
+    const command = await page.locator("details[open] pre").textContent();
+    const hasFocus = () => copyBtn.evaluate(button => document.activeElement === button);
+    await page.evaluate(() => {
+      window.copied = [];
+      navigator.clipboard.writeText = text => new Promise((resolve, reject) => {
+        window.copied.push(text);
+        window.finishCopy = resolve;
+        window.denyCopy = reject;
+      });
+    });
+    await copyBtn.focus();
+    await page.keyboard.press("Enter");
+    assert.ok(await hasFocus());
+    await page.keyboard.press("Space");
+    await page.evaluate(() => window.finishCopy());
+    assert.equal(await copyBtn.textContent(), "Copied");
+    assert.ok(await hasFocus());
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await page.evaluate(() => window.copied), [command]);
+    await page.locator("details[open] .copy:not([aria-disabled])").waitFor();
+    assert.equal(await copyBtn.textContent(), "Copy");
+    assert.ok(await hasFocus());
+
+    await page.keyboard.press("Space");
+    await page.evaluate(() => window.denyCopy());
+    assert.equal(await copyBtn.textContent(), "Copy manually");
+    assert.equal(await page.evaluate(() => getSelection().toString()), command);
+    assert.ok(await hasFocus());
+    await page.keyboard.press("Shift+Tab");
+    const movedTo = await page.evaluateHandle(() => document.activeElement);
+    assert.ok(!await hasFocus());
+    await page.locator("details[open] .copy:not([aria-disabled])").waitFor();
+    assert.ok(await movedTo.evaluate(el => el !== document.body && el === document.activeElement));
+    assert.deepEqual(await page.evaluate(() => window.copied), [command, command]);
+
     assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1);
     await page.emulateMedia({ forcedColors: "active" });
     await page.click('[data-mode="windows"]');

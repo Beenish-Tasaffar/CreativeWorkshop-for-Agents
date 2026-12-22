@@ -248,18 +248,22 @@
   }
 
   async function copy(button) {
-    const text = button.previousElementSibling.textContent;
+    const target = button.previousElementSibling;
+    if (!target || button.ariaDisabled === "true") return;
     const label = button.textContent;
-    button.disabled = true;
+    // A native disabled button loses keyboard focus during the clipboard write.
+    button.ariaDisabled = "true";
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(target.textContent);
       button.textContent = "Copied";
     } catch {
-      const selection = getSelection();
-      selection.selectAllChildren(button.previousElementSibling);
+      if (target.isConnected) getSelection()?.selectAllChildren(target);
       button.textContent = "Copy manually";
     }
-    setTimeout(() => { button.textContent = label; button.disabled = false; }, 1800);
+    setTimeout(() => {
+      button.textContent = label;
+      button.removeAttribute("aria-disabled");
+    }, 1800);
   }
 
   function setup(data) {
