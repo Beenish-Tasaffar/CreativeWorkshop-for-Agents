@@ -43,7 +43,26 @@ def _ffmpeg_version():
     return m.group(1) if m else "9.0"
 
 
+def _even_frame(args):
+    """H.264 in yuv420p needs an even width and height, so trim an odd last row or column."""
+    crop = "crop=trunc(iw/2)*2:trunc(ih/2)*2"
+    args = list(args)
+    if "-filter_complex" in args:
+        graph = args.index("-filter_complex") + 1
+        for i, arg in enumerate(args[:-1]):
+            if arg == "-map" and args[i + 1] in ("[v]", "[vout]"):
+                args[graph] += f";{args[i + 1]}{crop}[even]"
+                args[i + 1] = "[even]"
+    elif "-vf" in args:
+        args[args.index("-vf") + 1] += f",{crop}"
+    else:
+        args[-1:-1] = ["-vf", crop]
+    return args
+
+
 def _run(args, cwd=None):
+    if "libx264" in args:
+        args = _even_frame(args)
     cmd = [FFMPEG, "-hide_banner", "-y", "-nostdin"] + args
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=cwd)
     if proc.returncode != 0:
@@ -487,9 +506,9 @@ def video_audio_extract(inp, s, out_dir):
 
 
 def video_audio_mute(inp, s, out_dir):
-    fmt = "webm" if _probe(inp)["video_codec"] == "vp8" else "mp4"
+    fmt = {"vp8": "webm", "prores": "mov"}.get(_probe(inp)["video_codec"], "mp4")
     out = os.path.join(out_dir, f"video.{fmt}")
-    flags = ["-movflags", "+faststart"] if fmt == "mp4" else []
+    flags = ["-movflags", "+faststart"] if fmt != "webm" else []
     _run(["-i", inp, "-an", "-c:v", "copy"] + flags + [out])
     return {"video": _video_out(out, fmt)}
 
@@ -662,6 +681,8 @@ def video_timeline_cut_out(inp, s, out_dir):
     if end <= start:
         raise ValueError("end must be greater than start")
     info = _probe(inp)
+    if info["duration"] and start >= info["duration"]:
+        raise ValueError(f"start ({start}s) is past the end of the input ({info['duration']:.2f}s)")
     out = os.path.join(out_dir, "video.mp4")
     if info["has_audio"]:
         fc = (f"[0:v]trim=0:{start},setpts=PTS-STARTPTS[v0];"
@@ -1339,13 +1360,19 @@ def video_composite_stack(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def _natural_name_key(name):
+    parts = re.split(r"([0-9]+)", name)  # every second part is a number
+    return ([int(part) if i % 2 else part for i, part in enumerate(parts)], name)
+
+
 def video_frames_assemble(zip_path, s, out_dir):
     fps = max(1.0, float(s.get("fps", 24.0)))
     stage = tempfile.mkdtemp(dir=out_dir)
     img_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
-            names = sorted(n for n in zf.namelist() if not n.endswith("/") and n.lower().endswith(img_exts))
+            names = sorted((n for n in zf.namelist() if not n.endswith("/") and n.lower().endswith(img_exts)),
+                           key=_natural_name_key)
             if not names:
                 raise ValueError("ZIP archive contains no image frames")
             ext = os.path.splitext(names[0])[1].lower()

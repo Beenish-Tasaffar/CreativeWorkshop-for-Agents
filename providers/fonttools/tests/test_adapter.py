@@ -55,6 +55,19 @@ class FontToolsTests(unittest.TestCase):
             self.assertNotIn("fvar", static)
             self.assertEqual(static["OS/2"].usWeightClass, 700)
 
+    def test_static_instance_rejects_unusable_axes(self):
+        path = os.path.join(self.tmp, "variable.ttf")
+        with TTFont(FONT) as font:
+            builder = FontBuilder(font=font)
+            builder.setupFvar([("wdth", 50, 100, 150, "Width")], [])
+            builder.setupGvar({})
+            builder.save(path)
+        for axes, message in (("WDTH=80", "no axis WDTH"), ("wdth:80", "axis=value"), ("80", "axis=value")):
+            with self.subTest(axes=axes):
+                response = self.invoke("font.instance.static@1", path, {"axes": axes})
+                self.assertIn(message, response["error"]["message"])
+        self.assertIn("result", self.invoke("font.instance.static@1", path))
+
     def test_outline_conversion_keeps_names_metrics_and_features(self):
         path = os.path.join(self.tmp, "featured.ttf")
         with TTFont(FONT) as font:
@@ -81,6 +94,19 @@ class FontToolsTests(unittest.TestCase):
             report = json.load(f)
         self.assertEqual(len(report["codepoints_hex"]), report["codepoint_count"])
         self.assertEqual(report["sample_checked"], "ABC")
+
+    def test_rename_leaves_no_old_names(self):
+        path = os.path.join(self.tmp, "localized.ttf")
+        with TTFont(FONT) as font:
+            font["name"].setName("Old Name", 1, 1, 0, 0)
+            font["name"].setName("Old Name", 4, 3, 1, 0x411)
+            for name_id in (3, 21, 25):
+                font["name"].setName("Old Name", name_id, 3, 1, 0x409)
+            font.save(path)
+        renamed = self.invoke("font.edit.rename@1", path, {"family": "New", "style": "Bold"})["result"]["outputs"]["font"]
+        with TTFont(renamed["path"]) as font:
+            names = {r.toUnicode() for r in font["name"].names if r.nameID in (1, 3, 4, 21, 25)}
+        self.assertEqual(names, {"New", "New Bold", "New-Bold"})
 
     def test_metadata_coverage_rename_subset_and_svg(self):
         meta = self.invoke("font.inspect.metadata@1")["result"]["outputs"]["metadata"]

@@ -184,8 +184,11 @@ class CLI:
         output = options.get("output")
         if output and self.registry.type_for_file(output) and not os.path.isdir(output):
             made = self.pipeline.plan(target, files, options.get("settings"), _constraints(options))["outputs"]
-            if len(made) > 1:
-                raise _error("output.needs-folder", f"{target} makes {len(made)} files: {', '.join(made)}",
+            count = len(made) * len(files)
+            if count > 1:
+                names = f": {', '.join(made)}" if len(made) > 1 else ""
+                per = f" from {len(files)} inputs" if len(files) > 1 else ""
+                raise _error("output.needs-folder", f"{target} makes {count} files{per}{names}",
                              f"give a folder: -o {os.path.splitext(output)[0]}/")
         results = self.pipeline.run(target, files, options.get("settings"), on_step, _constraints(options))
         try:
@@ -265,7 +268,10 @@ class CLI:
         if output:
             os.makedirs(folder, exist_ok=True)
         target = os.path.basename(target)
-        name = os.path.splitext(target)[0] if target.endswith((".yaml", ".yml")) else target.rsplit(".", 1)[-1]
+        if target.endswith((".yaml", ".yml")):
+            name = os.path.splitext(target)[0]
+        else:
+            name = target.rsplit(".", 1)[-1].split("@", 1)[0]
         ext = "jpg" if ref["format"] == "jpeg" else ref["format"]
         dest, n = os.path.join(folder, f"{stem}.{name}.{ext}"), 1
         while True:

@@ -96,7 +96,10 @@ def edit_rename(inp, s, out_dir):
     with TTFont(inp) as font:
         fmt = font.flavor or ("otf" if ("CFF " in font or "CFF2" in font) else "ttf")
         name_table = font["name"]
-        for nid, val in ((1, family), (2, style), (4, full), (6, ps), (16, family), (17, style)):
+        # Drop other platforms and languages too, or some systems keep showing the old name.
+        for nid in (1, 2, 3, 4, 6, 16, 17, 18, 21, 22, 25):
+            name_table.removeNames(nameID=nid)
+        for nid, val in ((1, family), (2, style), (3, ps), (4, full), (6, ps), (16, family), (17, style)):
             name_table.setName(val, nid, 3, 1, 0x409)
         out = os.path.join(out_dir, f"renamed.{fmt}")
         font.save(out)
@@ -251,12 +254,13 @@ def instance_static(inp, s, out_dir):
     axes_raw = str(s.get("axes", "wght=400")).strip()
     coords = {}
     for pair in axes_raw.split(","):
-        if "=" not in pair:
+        if not pair.strip():
             continue
-        k, v = pair.split("=", 1)
+        k, sep, v = pair.partition("=")
         k = k.strip()
-        if k:
-            coords[k] = float(v.strip())
+        if not sep or not k:
+            raise ValueError(f"axes needs axis=value pairs such as wght=700, got {pair.strip()!r}")
+        coords[k] = float(v.strip())
     with TTFont(inp) as font:
         fmt = "otf" if ("CFF " in font or "CFF2" in font) else "ttf"
         out = os.path.join(out_dir, f"static.{fmt}")
@@ -265,6 +269,9 @@ def instance_static(inp, s, out_dir):
             from fontTools.varLib import instancer
             valid_axes = {a.axisTag for a in font["fvar"].axes}
             filtered = {k: v for k, v in coords.items() if k in valid_axes}
+            unknown = sorted(set(coords) - valid_axes)
+            if unknown and axes_raw != "wght=400":  # the default may name an axis the font lacks
+                raise ValueError(f"the font has no axis {', '.join(unknown)}; it has {', '.join(sorted(valid_axes))}")
             instancer.instantiateVariableFont(font, filtered, inplace=True, static=True)
         font.flavor = None
         font.save(out)

@@ -34,6 +34,53 @@ class TestScourAdapter(unittest.TestCase):
         })
         self.assertEqual(result["outputs"]["vector"]["props"]["viewBox"], "100 50 20 40")
 
+    def test_crop_ignores_defs_and_other_non_rendered_containers(self):
+        with open(self.svg, "w", encoding="utf-8") as f:
+            f.write('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">'
+                    '<defs><rect x="500" y="500" width="100" height="100"/>'
+                    '<clipPath id="clip"><rect x="-50" y="-50" width="10" height="10"/></clipPath></defs>'
+                    '<symbol id="s"><circle cx="900" cy="900" r="10"/></symbol>'
+                    '<rect x="10" y="10" width="20" height="20"/></svg>')
+        result = adapter.invoke({
+            "capability": "vector.svg.crop-to-content@1",
+            "inputs": {"vector": {"path": self.svg, "format": "svg"}},
+            "settings": {},
+            "output_dir": self.tmp.name,
+        })
+        self.assertEqual(result["outputs"]["vector"]["props"]["viewBox"], "10 10 20 20")
+
+    def test_crop_keeps_artwork_drawn_by_use(self):
+        dot = '<defs><circle id="c" cx="100" cy="100" r="50"/></defs>'
+        square = '<rect x="10" y="10" width="20" height="20"/>'
+        icon = '<symbol id="s" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20"/></symbol>'
+        for body, expected in (
+                (f'{dot}{square}<use href="#c"/>', "10 10 140 140"),
+                (f'{dot}{square}<use xlink:href="#c" x="200" y="100"/>', "10 10 340 240"),
+                (f'{icon}<use href="#s" x="10" width="240" height="240"/>', "30 20 200 200"),
+                (f'{icon}<use href="#s" width="480" height="240"/>', "140 20 200 200"),
+                (f'{icon}<use href="#s"/>', "66.6667 66.6667 666.667 666.667"),
+                (f'<g id="g">{square}<use href="#g" x="5"/></g>', "10 10 20 20")):
+            with self.subTest(body=body):
+                with open(self.svg, "w", encoding="utf-8") as f:
+                    f.write('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                            f'viewBox="0 0 800 800">{body}</svg>')
+                result = adapter.invoke({
+                    "capability": "vector.svg.crop-to-content@1",
+                    "inputs": {"vector": {"path": self.svg, "format": "svg"}},
+                    "settings": {},
+                    "output_dir": self.tmp.name,
+                })
+                self.assertEqual(result["outputs"]["vector"]["props"]["viewBox"], expected)
+
+    def test_crop_stops_at_runaway_use(self):
+        levels = "".join(f'<g id="l{i}"><use href="#l{i - 1}"/><use href="#l{i - 1}"/></g>' for i in range(1, 40))
+        with open(self.svg, "w", encoding="utf-8") as f:
+            f.write('<svg xmlns="http://www.w3.org/2000/svg"><defs><rect id="l0" width="1" height="1"/>'
+                    f'{levels}</defs><use href="#l39"/></svg>')
+        with self.assertRaisesRegex(ValueError, "too many"):
+            adapter.invoke({"capability": "vector.svg.crop-to-content@1", "settings": {}, "output_dir": self.tmp.name,
+                            "inputs": {"vector": {"path": self.svg, "format": "svg"}}})
+
     def test_optimize_recolor_crop(self):
         out_dir = os.path.join(self.tmp.name, "out")
         os.makedirs(out_dir)

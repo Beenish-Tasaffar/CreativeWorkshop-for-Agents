@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import wave
+import zipfile
 
 import imageio_ffmpeg
 
@@ -573,6 +574,28 @@ class FFmpegAdapterTests(unittest.TestCase):
         bad = self.invoke("video.nope@1", "video", self.video)
         self.assertEqual(bad["error"]["data"]["code"], "provider.unsupported")
 
+    def test_numbered_zip_frames_keep_numeric_order(self):
+        frames = os.path.join(self.tmp, "numbered.zip")
+        colors = {1: "red", 2: "lime", 10: "blue"}
+        with zipfile.ZipFile(frames, "w") as archive:
+            for number, color in colors.items():
+                frame = os.path.join(self.tmp, f"frame_{number}.png")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                                f"color=c={color}:s=8x8", "-frames:v", "1", frame], check=True)
+                archive.write(frame, f"frame_{number}.png")
+
+        res = self.invoke("video.frames.assemble@1", "frames", frames, {"fps": 1})
+        self.assertIn("result", res)
+        raw = subprocess.check_output([FFMPEG, "-v", "error", "-i", res["result"]["outputs"]["video"]["path"],
+                                       "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        frame_size = 8 * 8 * 3
+        self.assertEqual(len(raw), len(colors) * frame_size)
+        for index, dominant in enumerate(range(3)):
+            offset = index * frame_size + (4 * 8 + 4) * 3
+            pixel = tuple(raw[offset:offset + 3])
+            self.assertGreater(pixel[dominant], 200, pixel)
+            self.assertLess(sum(pixel) - pixel[dominant], 80, pixel)
+
     def test_mute_vp8_webm_copies_video_without_audio(self):
         clip = os.path.join(self.tmp, "with audio.webm")
         subprocess.run([
@@ -592,6 +615,34 @@ class FFmpegAdapterTests(unittest.TestCase):
             ])
 
         self.assertEqual(picture_hash(video["path"]), picture_hash(clip))
+
+    def test_odd_sized_video_re_encodes_to_h264(self):
+        clip = os.path.join(self.tmp, "odd.webm")
+        subprocess.run([
+            FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=1",
+            "-f", "lavfi", "-i", "sine=duration=1", "-vf", "scale=161:121",  # testsrc2 itself rounds to even sizes
+            "-c:v", "libvpx-vp9", "-c:a", "libopus", clip,
+        ], check=True, capture_output=True)
+
+        for cap, settings in (("video.format.convert@1", {}), ("video.color.adjust@1", {}),
+                              ("video.timeline.cut-out@1", {"start": 0.2, "end": 0.4})):
+            res = self.invoke(cap, "video", clip, settings)
+            self.assertIn("result", res, cap)
+            props = res["result"]["outputs"]["video"]["props"]
+            self.assertEqual((props["width"], props["height"]), (160, 120), cap)
+
+    def test_cut_out_past_the_end_is_an_error(self):
+        res = self.invoke("video.timeline.cut-out@1", "video", self.video, {"start": 5, "end": 6})
+        self.assertIn("past the end", res["error"]["message"])
+
+    def test_mute_prores_stays_in_mov(self):
+        clip = os.path.join(self.tmp, "edit.mov")
+        subprocess.run([FFMPEG, "-v", "error", "-i", self.video, "-c:v", "prores_ks", "-c:a", "pcm_s16le", clip],
+                       check=True, capture_output=True)
+
+        video = self.invoke("video.audio.mute@1", "video", clip)["result"]["outputs"]["video"]
+        self.assertEqual(video["format"], "mov")
+        self.assertFalse(video["props"]["has_audio"])
 
 
 if __name__ == "__main__":

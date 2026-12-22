@@ -75,6 +75,108 @@ class PyMuPdfTests(unittest.TestCase):
                         self.assertEqual(doc.get_toc(), [[1, "[redacted]", 1]])
                         self.assertEqual(doc.metadata["title"], "")
 
+    def test_redacts_link_and_bookmark_addresses(self):
+        source = os.path.join(self.tmp, "links.pdf")
+        area = fitz.Rect(72, 60, 150, 76)
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_text((72, 72), "Email me")
+            for uri in ("mailto:jane.roe@example.com", "https://example.com/?q=jane%2Eroe",
+                        "https://example.com/?q=Re:+jane.roe", "https://example.com/ok"):
+                page.insert_link({"kind": fitz.LINK_URI, "from": area, "uri": uri})
+            page.insert_link({"kind": fitz.LINK_GOTOR, "from": area, "file": "jane.roe.pdf", "page": 0})
+            doc.set_toc([[1, "Contact", 1, {"kind": fitz.LINK_URI, "uri": "mailto:jane.roe@example.com"}],
+                         [1, "Start", 1]])
+            doc.save(source)
+        res = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.redact@1", "settings": {"terms": "Jane.Roe,re: jane"},
+            "inputs": {"document": {"path": source}}, "output_dir": self.tmp,
+        }})[0]["result"]["outputs"]["document"]
+        self.assertEqual(res["props"]["redactions"], 5)
+        with fitz.open(res["path"]) as doc:
+            self.assertEqual([link["uri"] for link in doc[0].get_links()], ["https://example.com/ok"])
+            contact, start = doc.get_toc(simple=False)
+            self.assertEqual((contact[1], contact[3].get("uri")), ("Contact", None))
+            self.assertEqual(start[1:3], ["Start", 1])
+            objects = "".join(doc.xref_object(x) for x in range(1, doc.xref_length()))
+        self.assertNotIn("roe", objects)
+
+    def test_redacts_every_kind_of_link(self):
+        for name, link in (("written in the page", "/A<</S/URI/URI(mailto:jane.roe@example.com)>>"),
+                           ("description", "/Contents(Mail jane.roe)/A<</S/URI/URI(https://example.com/a)>>"),
+                           ("named place", "/Dest(jane.roe)"), ("named place, old style", "/Dest/jane.roe"),
+                           ("script", "/A<</S/JavaScript/JS(app.alert\\('jane.roe'\\))>>"),
+                           ("second action", "/A<</S/Named/N/NextPage/Next[<</S/URI/URI(mailto:jane.roe@e.com)>>]>>"),
+                           ("form address", "/A<</S/SubmitForm/F<</FS/URL/F(https://example.com/jane.roe)>>>>")):
+            for inline in (True, False):
+                with self.subTest(name=name, inline=inline):
+                    source = os.path.join(self.tmp, "links.pdf")
+                    body = "<</Type/Annot/Subtype/Link/Rect[72 700 150 720]%s>>"
+                    with fitz.open() as doc:
+                        page, items = doc.new_page(), []
+                        for text in (link, "/A<</S/URI/URI(https://example.com/ok)>>"):
+                            items.append(body % text)
+                            if not inline:
+                                xref = doc.get_new_xref()
+                                doc.update_object(xref, items[-1])
+                                items[-1] = f"{xref} 0 R"
+                                # tagged PDFs, such as Word's, also refer to each link from their structure
+                                doc.xref_set_key(doc.pdf_catalog(), f"StructTreeRoot/K{xref}", items[-1])
+                        doc.xref_set_key(page.xref, "Annots", f"[{' '.join(items)}]")
+                        doc.save(source)
+                    res = self.call({"method": "invoke", "params": {
+                        "capability": "document.pdf.redact@1", "settings": {"terms": "jane.roe"},
+                        "inputs": {"document": {"path": source}}, "output_dir": self.tmp,
+                    }})[0]["result"]["outputs"]["document"]
+                    self.assertEqual(res["props"]["redactions"], 1)
+                    with fitz.open(res["path"]) as doc:
+                        self.assertEqual([link["uri"] for link in doc[0].get_links()], ["https://example.com/ok"])
+                        self.assertNotIn("roe", "".join(doc.xref_object(x) for x in range(1, doc.xref_length())))
+
+    def test_box_on_a_rotated_page_removes_only_the_links_it_covers(self):
+        for rotation in (0, 90, 180, 270):
+            with self.subTest(rotation=rotation):
+                source = os.path.join(self.tmp, "rotated.pdf")
+                with fitz.open() as doc:
+                    page = doc.new_page()
+                    # turned with the page, the last two land on the box
+                    for uri, area in (("covered", (110, 310, 150, 330)), ("a", (400, 690, 500, 720)), ("b", (200, 110, 290, 150))):
+                        page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(area), "uri": f"https://e.com/{uri}"})
+                    page.set_rotation(rotation)
+                    doc.save(source)
+                res = self.call({"method": "invoke", "params": {
+                    "capability": "document.pdf.redact@1", "settings": {"terms": "", "box": "100,300,160,520"},
+                    "inputs": {"document": {"path": source}}, "output_dir": self.tmp,
+                }})[0]["result"]["outputs"]["document"]
+                with fitz.open(res["path"]) as doc:
+                    self.assertEqual([link["uri"] for link in doc[0].get_links()], ["https://e.com/a", "https://e.com/b"])
+
+    def test_refuses_terms_when_files_are_attached(self):
+        embedded, pinned, associated = (os.path.join(self.tmp, f"{n}.pdf") for n in ("embedded", "pinned", "associated"))
+        with fitz.open() as doc:
+            doc.new_page()
+            doc.embfile_add("notes.txt", b"SECRET")
+            doc.save(embedded)
+        with fitz.open() as doc:
+            doc.new_page().add_file_annot((72, 72), b"SECRET", "notes.txt")
+            doc.save(pinned)
+        with fitz.open() as doc:
+            doc.new_page()
+            note, spec = doc.get_new_xref(), doc.get_new_xref()
+            doc.update_object(note, "<</Type/EmbeddedFile>>")
+            doc.update_stream(note, b"SECRET")
+            doc.update_object(spec, f"<</Type/Filespec/F(notes.txt)/EF<</F {note} 0 R>>>>")
+            doc.xref_set_key(doc.pdf_catalog(), "AF", f"[{spec} 0 R]")
+            doc.save(associated)
+        for source in (embedded, pinned, associated):
+            with self.subTest(source=os.path.basename(source)):
+                by_term, by_box = self.call(*({"method": "invoke", "params": {
+                    "capability": "document.pdf.redact@1", "settings": settings,
+                    "inputs": {"document": {"path": source}}, "output_dir": tempfile.mkdtemp(dir=self.tmp),
+                }} for settings in ({"terms": "SECRET"}, {"terms": "", "box": "300,300,350,350"})))
+                self.assertIn("files attached", by_term["error"]["message"])
+                self.assertIn("result", by_box)
+
     def test_compress_and_to_svg(self):
         comp = self.call({"method": "invoke", "params": {
             "capability": "document.pdf.compress@1",
@@ -101,6 +203,31 @@ class PyMuPdfTests(unittest.TestCase):
         with fitz.open(short["result"]["outputs"]["document"]["path"]) as doc:
             self.assertEqual(doc[0].get_pixmap().pixel(10, 10), (255, 255, 255))
         self.assertIn("hex colour", named["error"]["message"])
+
+    def test_redact_removes_links_that_carry_the_term(self):
+        src = os.path.join(self.tmp, "linked.pdf")
+        with fitz.open() as doc:
+            page = doc.new_page()
+            page.insert_text((72, 72), "Email us")
+            for top, uri in ((60, "mailto:john%40acme.com"), (200, "https://example.com")):
+                page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(60, top, 130, top + 20), "uri": uri})
+            doc.save(src)
+        res = self.call({"method": "invoke", "params": {
+            "capability": "document.pdf.redact@1", "settings": {"terms": "john@acme.com"},
+            "inputs": {"document": {"path": src}}, "output_dir": self.tmp,
+        }})[0]
+        with fitz.open(res["result"]["outputs"]["document"]["path"]) as doc:
+            self.assertEqual([link["uri"] for link in doc[0].get_links()], ["https://example.com"])
+
+    def test_password_protected_pdf_says_to_decrypt_first(self):
+        src = os.path.join(self.tmp, "locked.pdf")
+        with fitz.open(PDF) as doc:
+            doc.save(src, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
+        replies = self.call(*({"method": "invoke", "params": {
+            "capability": cap, "settings": {}, "inputs": {"document": {"path": src}}, "output_dir": self.tmp,
+        }} for cap in ("document.pdf.redact@1", "document.pdf.compress@1", "vector.convert.to-svg@1")))
+        for reply in replies:
+            self.assertIn("document.pdf.decrypt", reply["error"]["message"])
 
 
 if __name__ == "__main__":

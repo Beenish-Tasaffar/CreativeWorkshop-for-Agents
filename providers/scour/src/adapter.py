@@ -1,5 +1,6 @@
 """scour provider: SVG minification, recoloring, and tight viewBox cropping."""
 import codecs
+import itertools
 import json
 import math
 import os
@@ -213,11 +214,64 @@ def _compose(outer, inner):
     return (a * g + c * h, b * g + d * h, a * i + c * j, b * i + d * j, a * k + c * l + e, b * k + d * l + f)
 
 
-def _walk(elem, matrix=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)):
-    matrix = _compose(matrix, _transform(elem.get("transform")))
-    yield elem, matrix
-    for child in elem:
-        yield from _walk(child, matrix)
+_NON_RENDERED = {"defs", "symbol", "clippath", "mask", "pattern", "marker", "lineargradient",
+                 "radialgradient", "filter"}
+_MAX_USES = 50_000
+
+
+def _symbol_fit(symbol, use, canvas):
+    """How a symbol's viewBox is scaled and aligned inside the <use> that draws it."""
+    box = [float(n) for n in _NUM_RE.findall(symbol.get("viewBox") or "")]
+    if len(box) != 4 or box[2] <= 0 or box[3] <= 0:
+        return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    size = []
+    for name, full in zip(("width", "height"), canvas):
+        value = use.get(name) or symbol.get(name) or "100%"
+        size.append(full * _f(value) / 100 if value.strip().endswith("%") else _f(value))
+    sx, sy = size[0] / box[2], size[1] / box[3]
+    align = symbol.get("preserveAspectRatio") or "xMidYMid"
+    if "none" not in align:
+        sx = sy = max(sx, sy) if "slice" in align else min(sx, sy)
+    x, y = (0.0 if f"{axis}Min" in align else 1.0 if f"{axis}Max" in align else 0.5 for axis in ("x", "Y"))
+    return (sx, 0.0, 0.0, sy, (size[0] - box[2] * sx) * x - box[0] * sx, (size[1] - box[3] * sy) * y - box[1] * sy)
+
+
+def _canvas(root):
+    """The size percentages refer to: the viewBox, else the width and height."""
+    box = [float(n) for n in _NUM_RE.findall(root.get("viewBox") or "")]
+    return box[2:] if len(box) == 4 else (_f(root.get("width"), 100.0), _f(root.get("height"), 100.0))
+
+
+def _walk(root):
+    """Every element that is drawn, with its matrix. Shapes in <defs> or a <symbol> only show where a <use> draws them."""
+    ids, canvas, uses = {e.get("id"): e for e in root.iter() if e.get("id")}, _canvas(root), itertools.count(1)
+
+    def walk(elem, matrix, drawing):
+        tag = elem.tag.split("}")[-1].lower()
+        if tag in _NON_RENDERED:
+            return
+        drawing = drawing | {f"#{elem.get('id')}"}
+        matrix = _compose(matrix, _transform(elem.get("transform")))
+        yield elem, matrix
+        for child in elem:
+            yield from walk(child, matrix, drawing)
+        if tag != "use":
+            return
+        link = (elem.get("href") or elem.get("{http://www.w3.org/1999/xlink}href") or "").strip()
+        target = ids.get(link[1:]) if link.startswith("#") else None
+        if target is None or link in drawing:  # a <use> that draws itself is an error renderers skip
+            return
+        if next(uses) > _MAX_USES:  # <use> inside <use> can double at every level
+            raise ValueError(f"this SVG repeats its artwork through <use> more than {_MAX_USES} times, too many to measure")
+        matrix = _compose(matrix, (1.0, 0.0, 0.0, 1.0, _f(elem.get("x")), _f(elem.get("y"))))
+        if target.tag.split("}")[-1].lower() != "symbol":
+            yield from walk(target, matrix, drawing)
+            return
+        matrix = _compose(matrix, _compose(_transform(target.get("transform")), _symbol_fit(target, elem, canvas)))
+        for child in target:
+            yield from walk(child, matrix, drawing | {link})
+
+    return walk(root, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), frozenset())
 
 
 def _box(x0, y0, x1, y1):

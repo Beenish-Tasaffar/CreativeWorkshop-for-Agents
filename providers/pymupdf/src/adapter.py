@@ -6,8 +6,10 @@ import os
 import re
 import shutil
 import sys
+from urllib.parse import unquote, unquote_plus
 
 import fitz
+from fitz import mupdf
 
 PROVIDER = "pymupdf"
 
@@ -42,6 +44,63 @@ def _clear_value(doc, xref):
         xref = int(value.split()[0]) if kind == "xref" else 0
 
 
+def _texts(obj, seen):
+    """Every piece of text in a PDF object and what it refers to, stopping at pages, notes and form fields."""
+    number = mupdf.pdf_to_num(obj)
+    if number in seen:
+        return
+    if number:
+        seen.add(number)
+    if mupdf.pdf_is_string(obj):
+        yield mupdf.pdf_to_text_string(obj)
+    elif mupdf.pdf_is_array(obj):
+        for i in range(mupdf.pdf_array_len(obj)):
+            yield from _texts(mupdf.pdf_array_get(obj, i), seen)
+    elif mupdf.pdf_is_dict(obj):
+        if any(mupdf.pdf_dict_gets(obj, key).m_internal for key in ("Parent", "Rect", "MediaBox", "FT")):
+            return
+        if mupdf.pdf_is_stream(obj):   # a long script is stored as a stream
+            yield mupdf.pdf_load_stream(obj).fz_buffer_extract().decode("latin-1")
+        for i in range(mupdf.pdf_dict_len(obj)):
+            yield from _texts(mupdf.pdf_dict_get_val(obj, i), seen)
+
+
+def _target_texts(obj):
+    """What a link or bookmark says and where it leads, also decoded: an address may be written jane%20roe or jane+roe."""
+    seen, found = set(), []
+    for key in ("A", "PA", "AA", "Dest", "Contents"):
+        value = mupdf.pdf_dict_gets(obj, key)
+        if value.m_internal:
+            found += [mupdf.pdf_to_name(value)] if mupdf.pdf_is_name(value) else _texts(value, seen)
+    return found + [decode(text) for text in found for decode in (unquote, unquote_plus)]
+
+
+def _drop_links(pdf, page, mentions):
+    """Delete the links that mention a term, returning how many. page.delete_link skips links written inside the page."""
+    annots, dropped = mupdf.pdf_dict_gets(mupdf.pdf_load_object(pdf, page.xref), "Annots"), 0
+    for i in reversed(range(mupdf.pdf_array_len(annots))):
+        link = mupdf.pdf_array_get(annots, i)
+        if mupdf.pdf_to_name(mupdf.pdf_dict_gets(link, "Subtype")) == "Link" and mentions(*_target_texts(link)):
+            # Empty it as well: the structure of a tagged PDF can still refer to the link.
+            while mupdf.pdf_dict_len(link):
+                mupdf.pdf_dict_del(link, mupdf.pdf_dict_get_key(link, 0))
+            mupdf.pdf_array_delete(annots, i)
+            dropped += 1
+    return dropped
+
+
+def _has_attachments(doc):
+    owners = [doc.pdf_catalog()] + [doc.page_xref(i) for i in range(len(doc))]
+    return (doc.embfile_count() > 0
+            or any(doc.xref_get_key(xref, "AF")[0] != "null" for xref in owners)
+            or any(a.type[0] == fitz.PDF_ANNOT_FILE_ATTACHMENT for page in doc for a in page.annots()))
+
+
+def _require_unlocked(doc):
+    if doc.needs_pass:
+        raise ValueError("this PDF is password-protected; run document.pdf.decrypt on it first")
+
+
 def pdf_redact(inp, s, out_dir):
     terms = [t.strip() for t in str(s.get("terms") or "").split(",") if t.strip()]
     box_str = str(s.get("box") or "").strip()
@@ -61,9 +120,14 @@ def pdf_redact(inp, s, out_dir):
     out = os.path.join(out_dir, "redacted.pdf")
     redactions = 0
     with fitz.open(inp) as doc:
+        _require_unlocked(doc)
         page_count = len(doc)
         if rect is not None and not 0 <= page_num <= page_count:
             raise ValueError(f"box page {page_num} out of bounds for {page_count}-page PDF")
+        if terms and _has_attachments(doc):
+            raise ValueError("this PDF has files attached, which cannot be searched for the terms; "
+                             "remove the attachments and try again")
+        pdf = mupdf.pdf_document_from_fz_document(doc.this)
         for idx, page in enumerate(doc, start=1):
             changed = boxed = False
             for term in terms:
@@ -79,6 +143,7 @@ def pdf_redact(inp, s, out_dir):
                 changed = boxed = True
             if changed:
                 page.apply_redactions()
+            redactions += _drop_links(pdf, page, mentions)
             # Notes and form values are stored outside the page text, so redaction marks leave them in place.
             redactions += _drop(page.first_annot, page.delete_annot, lambda a: (
                 mentions(*a.info.values()) or (boxed and rect.intersects(a.rect))))
@@ -87,9 +152,12 @@ def pdf_redact(inp, s, out_dir):
             for xref in doomed:
                 _clear_value(doc, xref)
             redactions += _drop(page.first_widget, page.delete_widget, lambda w: w.xref in doomed)
-        for i, entry in enumerate(doc.get_toc()):
+        for i, (entry, xref) in enumerate(zip(doc.get_toc(), doc.get_outline_xrefs())):
             if mentions(entry[1]):
                 doc.set_toc_item(i, title="[redacted]")
+                redactions += 1
+            if mentions(*_target_texts(mupdf.pdf_load_object(pdf, xref))):
+                doc.set_toc_item(i, kind=fitz.LINK_NONE)
                 redactions += 1
         hidden = {k: "" for k, v in doc.metadata.items() if k not in ("format", "encryption") and mentions(v)}
         if hidden:
@@ -110,6 +178,7 @@ def pdf_compress(inp, s, out_dir):
     out = os.path.join(out_dir, "compressed.pdf")
     bytes_in = os.path.getsize(inp)
     with fitz.open(inp) as doc:
+        _require_unlocked(doc)
         page_count = len(doc)
         if hasattr(doc, "rewrite_images"):
             try:
@@ -127,6 +196,7 @@ def vector_to_svg(inp, s, out_dir):
     text_as_path = bool(s.get("text_as_path", True))
     out = os.path.join(out_dir, "page.svg")
     with fitz.open(inp) as doc:
+        _require_unlocked(doc)
         if page_num > len(doc):
             raise ValueError(f"PDF has only {len(doc)} page(s); requested page {page_num}")
         svg = doc[page_num - 1].get_svg_image(text_as_path=text_as_path)
