@@ -1304,10 +1304,18 @@ def video_composite_stack(inp, s, out_dir):
           f"[v0][v1]{stack_op}=inputs=2:shortest=1[v]")
     out = os.path.join(out_dir, "stacked.mp4")
     args = ["-i", inp, "-i", second, "-filter_complex", fc, "-map", "[v]"]
-    if info["has_audio"]:
-        args += ["-map", "0:a?"]
-    args += _video_encode_args("mp4") + [out]
-    _run(args)
+    if not info["has_audio"]:
+        _run(args + _video_encode_args("mp4") + [out])
+    else:
+        # Audio can run ahead of a complex video filter even with -shortest.
+        # Measure the rendered picture, then copy it while fitting all audio tracks.
+        with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+            picture = os.path.join(stage, "picture.mp4")
+            _run(args + _video_encode_args("mp4") + [picture])
+            seconds = _probe(picture)["duration"]
+            _run(["-i", picture, "-i", inp, "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+                  "-af", f"apad,atrim=end={seconds:.3f}", "-ar", "48000",
+                  "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", out])
     return {"video": _video_out(out, "mp4")}
 
 
@@ -1385,7 +1393,7 @@ def audio_mix_tracks(inp, s, out_dir):
     for idx in range(1, len(tracks)):
         chain = [f"volume={vol:.3f}"]
         if delay_ms > 0:
-            chain.append(f"adelay={delay_ms}|{delay_ms}")
+            chain.append(f"adelay={delay_ms}:all=1")
         filters.append(f"[{idx}:a]{','.join(chain)}[a{idx}]")
         labels.append(f"[a{idx}]")
     filters.append(f"{''.join(labels)}amix=inputs={len(tracks)}:duration=longest:normalize=0[aout]")

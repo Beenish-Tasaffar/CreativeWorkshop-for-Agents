@@ -163,6 +163,10 @@ def main():
         old = items.get(uid, {})
         items[uid] = entry(uid, c["summary"], primary_type(c["inputs"]), primary_type(c["outputs"]),
                            old.get("priority", "P0"), "working", c.get("title"))
+        extra_inputs = {name: port["type"] for name, port in c["inputs"].items()
+                        if not port.get("primary") and not port.get("optional")}
+        if extra_inputs:
+            items[uid]["extraInputs"] = extra_inputs
     for path in glob.glob(os.path.join(ROOT, "recipes", "**", "*.yaml"), recursive=True):
         r = load(path)
         # a graph names its ports; the first input and output are the main ones
@@ -193,7 +197,8 @@ def write_reference(items, settings):
         sections.append(f'<section id="{escape(domain)}"><h2>{escape(entries[0]["domainLabel"])}</h2>')
         for item in entries:
             uid = item["id"]
-            flags = []
+            flags = [f'<li><code>--{escape(name.replace("_", "-"))}</code> {escape(kind)} file (required)</li>'
+                     for name, kind in item.get("extraInputs", {}).items()]
             for key, rule in settings.get(uid, {}).items():
                 choices = rule.get("enum") or [rule["type"]]
                 hint = " | ".join(map(str, choices))

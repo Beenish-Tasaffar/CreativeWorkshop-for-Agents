@@ -71,7 +71,11 @@ def delete_pages(inp, s, out_dir):
     pages = str(s.get("pages", "2")).strip()
     out = os.path.join(out_dir, "document.pdf")
     _run(["pages", "remove", "--pages", pages, "--", inp, out], out_dir)
-    return _doc_out(out, out_dir)
+    result = _doc_out(out, out_dir)
+    remaining = result["document"]["props"].get("pages")
+    if remaining is not None and remaining == _page_count(inp, out_dir):
+        raise ValueError(f"page selection {pages!r} matches no page in this PDF")
+    return result
 
 
 def extract_pages(inp, s, out_dir):

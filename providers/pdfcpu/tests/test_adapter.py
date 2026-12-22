@@ -47,6 +47,12 @@ class PdfcpuTests(unittest.TestCase):
         dele = self.invoke("document.pdf.delete-pages@1", settings={"pages": "2"})["result"]["outputs"]["document"]
         self.assertEqual(dele["props"]["pages"], 1)
 
+    def test_delete_pages_outside_document_fails(self):
+        res = self.invoke("document.pdf.delete-pages@1", settings={"pages": "99"})
+        self.assertIn("matches no page", res.get("error", {}).get("message", ""), res)
+        mixed = self.invoke("document.pdf.delete-pages@1", settings={"pages": "2,99"})
+        self.assertEqual(mixed["result"]["outputs"]["document"]["props"]["pages"], 1)
+
     def test_extract_pages_outside_document_fails(self):
         for pages in ("3", "0", "2-1"):
             res = self.invoke("document.pdf.extract-pages@1", settings={"pages": pages})

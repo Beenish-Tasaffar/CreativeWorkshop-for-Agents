@@ -23,7 +23,7 @@ async function check() {
     for (const mode of ["first", "windows", "local"]) {
       await page.locator(`[data-mode="${mode}"]`).first().click();
       for (const code of await working.locator("pre").allTextContents()) {
-        assert.match(code, / (run [\w.-]+ [\w.-]+\.\w+|describe document\.pdf\.(en|de)crypt)$/, code);
+        assert.match(code, / (run [\w.-]+ [\w.-]+\.\w+(?: --[\w-]+ [\w.-]+\.\w+)*|describe document\.pdf\.(en|de)crypt)$/, code);
       }
     }
     await working.evaluateAll(rows => rows.forEach(row => row.open = false));
@@ -79,6 +79,21 @@ async function check() {
       const code = await page.textContent(`details[data-id="${id}"][open] pre`);
       assert.ok(code.endsWith(`run ${id} ${file}`), code);
     }
+
+    await page.fill("#q", "video.audio.replace");
+    const replaceAudio = page.locator('details[data-id="video.audio.replace"][open]');
+    for (const mode of ["first", "windows", "local", "ai"]) {
+      await replaceAudio.locator(`[data-mode="${mode}"]`).click();
+      const code = await replaceAudio.locator("pre").textContent();
+      assert.match(code, mode === "ai" ? /voice\.wav as the audio input/ :
+        /run video\.audio\.replace clip\.mp4 --audio voice\.wav$/);
+    }
+    await replaceAudio.locator('[data-mode="local"]').click();
+    assert.match(await replaceAudio.locator(".detail p").textContent(), /clip\.mp4 and voice\.wav/);
+    const reference = await page.request.get("http://127.0.0.1:8765/reference.html");
+    const article = (await reference.text()).split("</article>").find(markup =>
+      markup.includes('<article id="video.audio.replace">'));
+    assert.match(article, /<code>--audio<\/code> Audio file \(required\)/);
 
     await page.click("#clear-filters");
     await page.getByRole("button", { name: "PNG to JPG" }).click();
