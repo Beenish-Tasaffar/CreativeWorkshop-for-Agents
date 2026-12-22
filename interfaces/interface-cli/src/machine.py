@@ -240,7 +240,7 @@ class CLI:
         stem = os.path.splitext(os.path.basename(source))[0]
         if output and count == 1 and not output.endswith((os.sep, "/")) and not os.path.isdir(output):
             target_path = _resolve_output_target(output)
-            parent = os.path.dirname(os.path.abspath(target_path))
+            parent = os.path.dirname(os.path.realpath(target_path))  # realpath, not abspath: resolve symlinked dirs before collapsing ..
             os.makedirs(parent, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=parent, prefix=".cw-tmp-") as staging:
                 tmp = os.path.join(staging, "data")
