@@ -128,7 +128,7 @@ class FFmpegAdapterTests(unittest.TestCase):
     def test_describe_reports_bindings(self):
         res = self.call({"method": "describe"})[0]["result"]
         self.assertEqual(res["provider"], "ffmpeg")
-        self.assertEqual(len(res["bindings"]), 60)
+        self.assertEqual(len(res["bindings"]), 61)
         self.assertIn("video.analyze.detect-scenes@1", res["bindings"])
 
     def test_scene_cuts_stay_relative_to_first_frame_across_resolution_changes(self):
@@ -319,6 +319,36 @@ class FFmpegAdapterTests(unittest.TestCase):
                 pixels = subprocess.check_output([FFMPEG, "-v", "error", "-ss", "1.5", "-i", video,
                                                   "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
                 self.assertGreater(max(pixels), 200)
+
+    def test_add_subtitle_track(self):
+        srt = os.path.join(self.tmp, "track.srt")
+        with open(srt, "w", encoding="utf-8") as f:
+            f.write("1\n00:00:00,000 --> 00:00:01,000\nHello\n")
+        for fmt, codec in (("mp4", "mov_text"), ("mkv", "subrip")):
+            with self.subTest(fmt=fmt):
+                res = self.run_with("video.subtitle.add-track@1", {"video": self.video, "subtitle": srt},
+                                    {"language": "eng", "format": fmt})
+                out = res["result"]["outputs"]["video"]["path"]
+                info = subprocess.run([FFMPEG, "-hide_banner", "-i", out], capture_output=True, text=True).stderr
+                self.assertRegex(info, rf"\(eng\).*Subtitle: {codec}")
+
+    def test_add_subtitle_track_preserves_mkv_subtitles_and_fonts(self):
+        source = os.path.join(self.tmp, "styled.mkv")
+        files = os.environ.get("CW_FILES_DIR") or os.path.join(sys.prefix, "files")
+        font = os.path.join(files, "Poppins-ExtraBold.ttf")
+        subprocess.run([FFMPEG, "-i", self.video, "-i", self.srt, "-map", "0", "-map", "1:s",
+                        "-c", "copy", "-c:s", "ass", "-metadata:s:s:0", "language=fra",
+                        "-attach", font, "-metadata:s:t:0", "mimetype=application/x-truetype-font", source],
+                       check=True, capture_output=True)
+
+        res = self.run_with("video.subtitle.add-track@1", {"video": source, "subtitle": self.srt},
+                            {"language": "eng", "format": "mkv"})
+        out = res["result"]["outputs"]["video"]["path"]
+        info = subprocess.run([FFMPEG, "-hide_banner", "-i", out], capture_output=True, text=True).stderr
+        self.assertRegex(info, r"\(eng\).*Subtitle: subrip")
+        self.assertRegex(info, r"\(fra\).*Subtitle: ass")
+        self.assertIn("Attachment: ttf", info)
+        self.assertIn("Poppins-ExtraBold.ttf", info)
 
     def run_with(self, cap, inputs, settings=None):
         return self.call({"method": "invoke", "params": {

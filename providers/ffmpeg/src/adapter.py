@@ -624,6 +624,26 @@ def video_subtitle_convert(inp, s, out_dir):
     return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
 
 
+def video_subtitle_add_track(inp, s, out_dir, subtitle):
+    fmt = s.get("format", "mp4")
+    language = str(s.get("language") or "und").lower()
+    if not re.fullmatch("[a-z]{3}", language):
+        raise ValueError(f"language must be a three-letter code such as eng, not {language!r}")
+    codec = {"mp4": "mov_text", "mkv": "srt"}[fmt]
+    if fmt == "mkv" and subtitle.lower().endswith((".ass", ".ssa")):
+        codec = "ass"
+    out = os.path.join(out_dir, f"video.{fmt}")
+    # the new track goes first, so its language tag is always subtitle stream 0
+    args = ["-i", inp, "-i", subtitle, "-map", "0:v", "-map", "0:a?", "-map", "1:s:0", "-map", "0:s?"]
+    if fmt == "mkv" and inp.lower().endswith(".mkv"):
+        # Keep existing subtitle styles and attached fonts. Only encode the new track.
+        args += ["-map", "0:t?", "-c", "copy", "-c:s:0", codec]
+    else:
+        args += ["-c", "copy", "-c:s", codec]
+    _run(args + ["-metadata:s:s:0", f"language={language}", out])
+    return {"video": _video_out(out, fmt)}
+
+
 def video_timeline_change_speed(inp, s, out_dir):
     factor = float(s.get("factor", 1.5))
     info = _probe(inp)
@@ -1453,6 +1473,7 @@ HANDLERS = {
     "video.frames.thumbnail": ("video", video_frames_thumbnail),
     "video.generate.audiogram": ("audio", video_generate_audiogram),
     "video.stabilize.deshake": ("video", video_stabilize_deshake),
+    "video.subtitle.add-track": ("video", video_subtitle_add_track),
     "video.subtitle.burn-in": ("video", video_subtitle_burn_in),
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
