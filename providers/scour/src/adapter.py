@@ -619,11 +619,57 @@ def _shape_points(elem):
     return [], ""
 
 
+def _filter_id(elem):
+    """The id of the filter an element is drawn through, from its attribute or inline style."""
+    value = elem.get("filter") or ""
+    for item in (elem.get("style") or "").split(";"):
+        name, _, setting = item.partition(":")
+        if name.strip().lower() == "filter":
+            value = setting
+    found = re.search(r"url\(\s*['\"]?#([^'\")\s]+)", value)
+    return found[1] if found else None
+
+
+def _filter_region(flt, ids, box, canvas):
+    """Corners of the area a filter paints in, in the user space of the filtered element. box is (x0, y0, x1, y1) of its
+    artwork in that space. Follows href for settings the filter leaves out. Slightly too large, never too small."""
+    attrs, seen, node = {}, set(), flt
+    while node is not None and id(node) not in seen:
+        seen.add(id(node))
+        for name in ("x", "y", "width", "height", "filterUnits"):
+            if attrs.get(name) is None:
+                attrs[name] = node.get(name)
+        link = (node.get("href") or node.get("{http://www.w3.org/1999/xlink}href") or "").strip()
+        node = ids.get(link[1:]) if link.startswith("#") else None
+    bx0, by0, bx1, by1 = box
+    bw, bh = bx1 - bx0, by1 - by0
+    if attrs.get("filterUnits") == "userSpaceOnUse":
+        def size(name, full, default):
+            raw = attrs.get(name)
+            if raw is None:
+                return default
+            return _length(raw, full=full) or 0.0 if raw.strip().endswith("%") else _f(raw)
+        x, y = size("x", canvas[0], bx0 - 0.1 * bw), size("y", canvas[1], by0 - 0.1 * bh)
+        w, h = size("width", canvas[0], 1.2 * bw), size("height", canvas[1], 1.2 * bh)
+        return _box(x, y, x + w, y + h)
+
+    def share(name, default):
+        raw = attrs.get(name)
+        if raw is None:
+            return default
+        return _f(raw) / 100 if raw.strip().endswith("%") else _f(raw)
+    x, y = bx0 + share("x", -0.1) * bw, by0 + share("y", -0.1) * bh
+    w, h = share("width", 1.2) * bw, share("height", 1.2) * bh
+    return _box(x, y, x + w, y + h)
+
+
 def _crop_svg(svg_text, padding):
     root = ET.fromstring(svg_text)
     x0 = y0 = math.inf
     x1 = y1 = -math.inf
     strokes = []
+    ids = {e.get("id"): e for e in root.iter() if e.get("id")}
+    drawn = []  # (element, matrix, points, stroke width) of everything that is drawn
 
     def cover(pts, matrix):
         nonlocal x0, y0, x1, y1
@@ -635,6 +681,8 @@ def _crop_svg(svg_text, padding):
     for media in {False, "@media" in svg_text}:  # such rules depend on the viewer, so fit the artwork with and without them
         for elem, matrix, style in _walk(root, media):
             pts, outline = _shape_points(elem)
+            width = style["stroke-width"] if style["stroke"] not in ("none", "transparent") else 0
+            drawn.append((elem, matrix, pts, width))
             if not outline or style["stroke"] in ("none", "transparent") or not style["stroke-width"]:
                 cover(pts, matrix)
                 continue
@@ -650,6 +698,26 @@ def _crop_svg(svg_text, padding):
         cover([points[0] for pieces, _ in outline for points, sweep in pieces if not sweep], matrix)
     for outline, matrix, style in strokes:
         cover(_stroke_points(outline, matrix, style, (x0, y0, x1, y1)), matrix)
+    ident = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    for elem, matrix, _, _ in drawn:  # a filter paints anywhere in its region, which blur and shadow can fill
+        flt = ids.get(_filter_id(elem) or "")
+        if flt is None or flt.tag.split("}")[-1].lower() != "filter":
+            continue
+        inside, edge = set(elem.iter()), []
+        for other, m, pts, width in drawn:
+            if other in inside:
+                a, b, c, d, e, f = m
+                pad = width * math.sqrt(abs(a * d - b * c)) / 2
+                edge += [(a * px + c * py + e + sx * pad, b * px + d * py + f + sy * pad) for px, py in pts
+                         for sx, sy in _box(-1, -1, 1, 1)]
+        if not edge:
+            continue
+        xs, ys = [p[0] for p in edge], [p[1] for p in edge]
+        region = _filter_region(flt, ids, (min(xs), min(ys), max(xs), max(ys)), _canvas(root))
+        if flt.get("filterUnits") == "userSpaceOnUse":
+            cover(region, matrix)
+        else:
+            cover(region, ident)
     if x0 <= x1:
         min_x, max_x = x0 - padding, x1 + padding
         min_y, max_y = y0 - padding, y1 + padding
