@@ -5,6 +5,7 @@ Knows only FFmpeg and the protocol; knows nothing about the rest of CreativeWork
 """
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -189,15 +190,21 @@ def _video_encode_args(fmt="mp4", crf=23, preset="fast"):
 
 # ---------------------------------------------------------------- audio handlers
 
+def _measured(value):
+    """FFmpeg reports levels as text, and silence as -inf, which JSON cannot hold."""
+    number = float(value) if value is not None else math.inf
+    return number if math.isfinite(number) else None
+
+
 def audio_analyze_loudness(inp, s, out_dir):
     stderr = _run(["-i", inp, "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"])
     match = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr, re.DOTALL)
     parsed = json.loads(match.group(0)) if match else {}
     data = {
-        "integrated_lufs": parsed.get("input_i"),
-        "true_peak_dbtp": parsed.get("input_tp"),
-        "loudness_range_lu": parsed.get("input_lra"),
-        "threshold_lufs": parsed.get("input_thresh"),
+        "integrated_lufs": _measured(parsed.get("input_i")),
+        "true_peak_dbtp": _measured(parsed.get("input_tp")),
+        "loudness_range_lu": _measured(parsed.get("input_lra")),
+        "threshold_lufs": _measured(parsed.get("input_thresh")),
         "duration": round(_probe(inp)["duration"], 3),
     }
     path = os.path.join(out_dir, "loudness.json")
@@ -369,8 +376,8 @@ def _encode_lossy(args, codec, bitrate, out):
     try:
         _run(args + ["-b:a", bitrate, out])
     except RuntimeError:
-        # libvorbis refuses bitrates that are too high for the sample rate and channel count: step down.
-        if codec != "libvorbis" or not bitrate.endswith("k") or float(bitrate[:-1]) <= 32:
+        # These refuse bitrates that are too high for the sample rate or channel count: step down.
+        if codec not in ("libvorbis", "libopus") or not bitrate.endswith("k") or float(bitrate[:-1]) <= 32:
             raise
         _encode_lossy(args, codec, f"{int(float(bitrate[:-1]) * 0.75)}k", out)
 
@@ -462,7 +469,7 @@ def audio_restore_denoise(inp, s, out_dir):
 
 
 def audio_synthesize_tone(spec_path, s, out_dir):
-    with open(spec_path, encoding="utf-8") as f:
+    with open(spec_path, encoding="utf-8-sig") as f:
         overrides = json.load(f)
     if not isinstance(overrides, dict):
         raise ValueError("tone spec must be a JSON object")
@@ -1439,11 +1446,16 @@ def video_frames_assemble(zip_path, s, out_dir):
                            key=_natural_name_key)
             if not names:
                 raise ValueError("ZIP archive contains no image frames")
-            ext = os.path.splitext(names[0])[1].lower()
-            for idx, name in enumerate(names, start=1):
+            exts = [os.path.splitext(n)[1].lower().replace(".jpeg", ".jpg") for n in names]
+            # FFmpeg reads a numbered sequence in one format only and skips the rest
+            ext = exts[0] if len(set(exts)) == 1 else ".png"
+            for idx, (name, own) in enumerate(zip(names, exts), start=1):
                 dst = os.path.join(stage, f"frame_{idx:06d}{ext}")
-                with open(dst, "wb") as f:
+                src = dst if own == ext else os.path.join(stage, f"source{own}")
+                with open(src, "wb") as f:
                     f.write(zf.read(name))
+                if src != dst:
+                    _run(["-i", src, "-frames:v", "1", dst])
         pattern = os.path.join(stage, f"frame_%06d{ext}")
         out = os.path.join(out_dir, "assembled.mp4")
         _run(["-framerate", f"{fps:.3f}", "-i", pattern,

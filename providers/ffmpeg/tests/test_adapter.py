@@ -132,6 +132,19 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertEqual(len(res["bindings"]), 61)
         self.assertIn("video.analyze.detect-scenes@1", res["bindings"])
 
+    def test_frames_in_different_formats_all_reach_the_video(self):
+        archive = os.path.join(self.tmp, "mixed.zip")
+        with zipfile.ZipFile(archive, "w") as zf:
+            for n, (color, ext) in enumerate((("black", "png"), ("white", "jpg"), ("black", "jpeg"), ("white", "png")), 1):
+                frame = os.path.join(self.tmp, f"mixed-{n}.{ext}")
+                subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=64x64", "-frames:v", "1",
+                                frame], check=True, capture_output=True)
+                zf.write(frame, f"{n}.{ext}")
+        video = self.invoke("video.frames.assemble@1", "frames", archive, {"fps": 4})["result"]["outputs"]["video"]
+        pixels = subprocess.run([FFMPEG, "-v", "error", "-i", video["path"], "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                                check=True, capture_output=True).stdout
+        self.assertEqual([pixels[at] > 128 for at in range(0, len(pixels), 64 * 64)], [False, True, False, True])
+
     def test_scene_cuts_stay_relative_to_first_frame_across_resolution_changes(self):
         clip = os.path.join(self.tmp, "changing resolution.mp4")
         for width, background, flash in ((64, "black", "white"), (128, "black", "white"), (96, "white", "black")):
@@ -537,7 +550,12 @@ class FFmpegAdapterTests(unittest.TestCase):
 
     def test_audio_analysis_and_processing(self):
         loud = self.invoke("audio.analyze.loudness@1", "audio", self.audio)
-        self.assertIn("integrated_lufs", loud["result"]["outputs"]["loudness"]["props"])
+        self.assertIsInstance(loud["result"]["outputs"]["loudness"]["props"]["integrated_lufs"], float)
+        quiet = os.path.join(self.tmp, "quiet.wav")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1", quiet],
+                       check=True, capture_output=True)
+        quiet = self.invoke("audio.analyze.loudness@1", "audio", quiet)["result"]["outputs"]["loudness"]["props"]
+        self.assertIsNone(quiet["integrated_lufs"])
 
         sil = self.invoke("audio.analyze.silence@1", "audio", self.audio, {"threshold_db": -40, "min_duration": 0.25})
         with open(sil["result"]["outputs"]["silences"]["path"], encoding="utf-8") as f:
@@ -616,6 +634,20 @@ class FFmpegAdapterTests(unittest.TestCase):
             props = res["result"]["outputs"]["audio"]["props"]
             self.assertEqual(props["sample_rate"], 16000)
             self.assertAlmostEqual(props["duration"], 2, delta=0.1)
+
+    def test_opus_from_mono_audio_at_a_high_bitrate(self):
+        mono = os.path.join(self.tmp, "mono.wav")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "sine=duration=1", "-ac", "1", mono],
+                       check=True, capture_output=True)
+        res = self.invoke("audio.format.convert@1", "audio", mono, {"format": "opus", "bitrate": "320k"})
+        self.assertAlmostEqual(res["result"]["outputs"]["audio"]["props"]["duration"], 1, delta=0.1)
+
+    def test_tone_spec_with_a_byte_order_mark_is_read(self):
+        spec = os.path.join(self.tmp, "marked.json")
+        with open(spec, "w", encoding="utf-8-sig") as f:
+            json.dump({"duration": 0.5}, f)
+        audio = self.invoke("audio.synthesize.tone@1", "spec", spec)["result"]["outputs"]["audio"]
+        self.assertAlmostEqual(audio["props"]["duration"], 0.5, delta=0.05)
 
     def test_times_past_the_end_are_rejected(self):
         for cap, port, path, settings in (
