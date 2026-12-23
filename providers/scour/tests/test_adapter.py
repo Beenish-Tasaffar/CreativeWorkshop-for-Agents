@@ -135,6 +135,53 @@ class TestScourAdapter(unittest.TestCase):
                 ('<filter id="f"/>', '<rect x="40" y="40" width="20" height="20"/>', "40 40 20 20")):
             self.assertCrops(f"<defs>{defs}</defs>{body}", expected)
 
+    def test_crop_measures_filters_in_local_coordinates(self):
+        wide = '<filter id="f" x="0" y="0" width="2" height="1"><feFlood/></filter>'
+        box = '<rect width="20" height="10" filter="url(#f)"/>'
+        self.assertCrops(wide + '<g transform="translate(60 10) rotate(90)">' + box + '</g>', "50 10 10 40")
+        self.assertCrops(wide + '<g transform="translate(80 0) scale(-2 3)">' + box + '</g>', "0 0 80 30")
+        self.assertCrops(wide + '<g filter="url(#f)" transform="translate(50 0) rotate(90)">'
+                         '<rect width="10" height="10" transform="translate(5) scale(2 1)"/></g>', "40 5 10 40")
+
+    def test_crop_resolves_filter_units_before_applying_transforms(self):
+        base = '<filter id="base" filterUnits="userSpaceOnUse" x="-5" y="0" width="40" height="12"/>'
+        self.assertCrops(base + '<filter id="f" href="#base"/><rect x="0" y="0" width="20" height="10"'
+                         ' transform="translate(30 20)" filter="url(#f)"/>', "25 20 40 12")
+        rect = '<rect width="20" height="10" filter="url(#f)"/>'
+        self.assertCrops('<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="1in" height="12pt"/>'
+                         + rect, "0 0 96 16")
+        self.assertCrops('<filter id="f" filterUnits="userSpaceOnUse"/>' + rect, "-10 -10 120 120")
+
+    def test_crop_preserves_the_original_percentage_filter_region(self):
+        body = ('<filter id="f" filterUnits="userSpaceOnUse" x="10%" y="20%" width="60%" height="40%"><feFlood/></filter>'
+                '<rect x="40" y="40" width="20" height="20" filter="url(#f)"/>')
+        result = self.assertCrops(body, "20 20 120 40", 'viewBox="0 0 200 100"')
+        self.assertNotIn("%", result)
+        self.assertEqual(adapter._crop_svg(result, 0)[1], "20 20 120 40")
+
+    def test_crop_measures_each_filtered_use_separately(self):
+        defs = '<defs><filter id="f"/><rect id="r" width="20" height="10"/></defs>'
+        self.assertCrops(defs + '<use x="20" y="10" href="#r" filter="url(#f)"/>', "18 9 24 12")
+        self.assertCrops(defs + '<g filter="url(#f)"><use x="20" y="10" href="#r"/></g>', "18 9 24 12")
+        self.assertCrops(defs.replace('id="r"', 'id="r" filter="url(#f)"') +
+                         '<use x="10" href="#r"/><use x="70" href="#r"/>', "8 -1 84 12")
+        self.assertCrops('<defs><filter id="f"/><symbol id="s" viewBox="0 0 20 10" filter="url(#f)">'
+                         '<rect width="20" height="10"/></symbol></defs>'
+                         '<use href="#s" x="50" y="20" width="40" height="20"/>', "46 18 48 24")
+
+    def test_crop_reads_css_filters_without_inheriting_them(self):
+        defs = '<defs><filter id="Glow"/></defs><style>.fx { filter: url("#Glow") }</style>'
+        self.assertCrops(defs + '<rect width="20" height="10" class="fx"/>', "-2 -1 24 12")
+        self.assertCrops(defs + '<rect width="20" height="10" class="fx" style="filter:none"/>', "0 0 20 10")
+        self.assertCrops(defs + '<g class="fx"><rect width="20" height="10" transform="rotate(90)"/></g>', "-11 -2 12 24")
+        self.assertCrops('<filter id="f" href="#g"/><filter id="g" href="#f"/>'
+                         '<rect width="20" height="10" filter="url(#f)"/>', "-2 -1 24 12")
+
+    def test_crop_fits_stroke_and_filter_independently(self):
+        self.assertCrops('<filter id="f"><feGaussianBlur stdDeviation="1.5"/></filter>'
+                         '<rect x="40" y="40" width="60" height="40" filter="url(#f)"'
+                         ' fill="blue" stroke="red" stroke-width="20"/>', "30 30 80 60")
+
     def test_crop_finds_the_stroke_where_it_is_set(self):
         rect = '<rect class="a b" id="r" x="40" y="50" width="60" height="40" {}/>'
         group = '<g stroke="#000" stroke-width="10">{}</g>'
