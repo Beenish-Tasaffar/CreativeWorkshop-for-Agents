@@ -26,7 +26,9 @@
 
 <br />
 
-<img src="docs/assets/demo.gif" alt="CreativeWorkshop animated demo: plain-English prompt to Claude executing photo, vector SVG, video, audio, 3D, and PDF tools offline" width="100%" />
+<a href="docs/assets/demo.mp4"><img src="docs/assets/demo.webp" alt="CreativeWorkshop runs one local recipe on the Artemis I launch and exports a captioned reel, a square video, a waveform video and a cover." width="100%" /></a>
+
+<a href="docs/assets/demo.mp4">Watch with sound (21 seconds)</a> · <a href="docs/demo/README.md">Run the demo with the same clip</a>
 
 <br />
 <br />
@@ -74,7 +76,14 @@ Every legendary graphics and media engine on Earth already exists in open source
 
 ## Just Ask. Watch It Execute.
 
-<p align="center"><img src="docs/assets/post-kit.png" alt="One clip and one recording turned into a captioned vertical reel, a captioned square cut and a podcast waveform video" width="100%" /><br/><sub>One clip in: captioned reel, square cut, podcast video. Each word lights up as it is said.</sub></p>
+<p align="center">
+  <picture>
+    <source media="(max-width: 680px)" srcset="docs/assets/post-kit-mobile.webp">
+    <img src="docs/assets/post-kit.webp" alt="Three moments from NASA’s Artemis I launch with highlighted captions. The reel shows the countdown, the square cut shows liftoff and the third clip shows the audio waveform." width="100%">
+  </picture>
+  <br>
+  <sub><a href="docs/demo/README.md">This NASA clip uses supplied captions.</a> To generate captions from speech, start with <a href="recipes/video/social/post-kit.yaml">video</a> or <a href="recipes/audio/social/post-kit.yaml">podcast audio</a>.</sub>
+</p>
 
 | What you tell Claude (or any AI) | What CreativeWorkshop executes locally in seconds |
 | :--- | :--- |
