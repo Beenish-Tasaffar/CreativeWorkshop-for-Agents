@@ -118,6 +118,23 @@ class TestScourAdapter(unittest.TestCase):
                 ('<ellipse cx="50" cy="50" rx="30" ry="10" stroke="#000" stroke-width="4"/>', "18 38 64 24")):
             self.assertCrops(body, expected)
 
+    def test_crop_keeps_the_area_a_filter_paints_in(self):
+        rect = '<rect x="40" y="40" width="20" height="20" filter="url(#f)"/>'
+        for defs, body, expected in (
+                # The default region reaches 10% of the box beyond it on every side.
+                ('<filter id="f"><feGaussianBlur stdDeviation="3"/></filter>', rect, "38 38 24 24"),
+                ('<filter id="f" x="-50%" y="-50%" width="200%" height="200%"/>', rect, "30 30 40 40"),
+                ('<filter id="f" x="-0.5" y="-0.5" width="2" height="2"/>', rect, "30 30 40 40"),
+                ('<filter id="f" filterUnits="userSpaceOnUse" x="10" y="20" width="60" height="50"/>', rect, "10 20 60 50"),
+                ('<filter id="g" x="-50%" y="-50%" width="200%" height="200%"/><filter id="f" href="#g"/>', rect, "30 30 40 40"),
+                ('<filter id="f"/>', '<g filter="url(#f)"><rect x="0" y="0" width="10" height="10"/>'
+                                     '<rect x="90" y="90" width="10" height="10"/></g>', "-10 -10 120 120"),
+                ('<filter id="f"/>', '<rect x="40" y="40" width="20" height="20" style="filter:url(#f)"/>', "38 38 24 24"),
+                # No such filter, or none at all: the shapes alone
+                ('', rect, "40 40 20 20"),
+                ('<filter id="f"/>', '<rect x="40" y="40" width="20" height="20"/>', "40 40 20 20")):
+            self.assertCrops(f"<defs>{defs}</defs>{body}", expected)
+
     def test_crop_finds_the_stroke_where_it_is_set(self):
         rect = '<rect class="a b" id="r" x="40" y="50" width="60" height="40" {}/>'
         group = '<g stroke="#000" stroke-width="10">{}</g>'
